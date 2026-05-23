@@ -1,0 +1,1105 @@
+---
+title: "R-Based Forecasting Project Using TUIK Consumer Price Index Data"
+author: "Cemre Bulut - 138721026"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = TRUE, message = TRUE)
+```
+
+# Project Overview
+
+This project develops an R-based time series forecasting study using a Consumer Price Index data set published by TUIK.
+The selected variable is the Consumer Price Index, Index Numbers [2025=100].
+The aim is to forecast the next monthly period after the latest available observation in the selected TUIK table.
+
+# Student Information
+
+- Student name: Cemre Bulut
+- Student number: 138721026
+- Data access date: `r Sys.Date()`
+
+# TUIK Data Source Information
+
+- TUIK data set name: Consumer Price Index
+- TUIK theme/category: Price Statistics
+- TUIK table name: Index numbers and rate of changes in the consumer price index
+- tuikr dataflow ID: NA because the selected table is an istab table
+- Selected variable: Consumer Price Index, Index Numbers [2025=100]
+- Data frequency: Monthly
+- Latest available observation: April 2026
+- Forecast target period: May 2026
+
+# Package Installation and Loading
+
+```{r packages}
+required_packages <- c(
+  "remotes", "tuikr", "httr", "readxl", "dplyr", "tidyr",
+  "stringr", "lubridate", "readr", "ggplot2", "zoo",
+  "forecast", "knitr"
+)
+
+for (pkg in required_packages) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    if (pkg == "tuikr") {
+      remotes::install_github("emraher/tuikr")
+    } else {
+      install.packages(pkg)
+    }
+  }
+}
+
+library(tuikr)
+library(httr)
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(lubridate)
+library(readr)
+library(ggplot2)
+library(zoo)
+library(forecast)
+library(knitr)
+```
+
+# TUIK Data Access Process
+
+The selected TUIK table is accessed directly in R.
+The table is first identified through `tuikr::statistical_tables()`.
+Because the selected table is an `istab` table and `dataflow_id` is not available the official TUIK table URL is accessed through `httr::GET()`.
+No manually downloaded Excel file manually prepared CSV file, copy paste data entry, or external data set is used.
+
+```{r data-access}
+themes <- statistical_themes()
+
+price_theme <- themes %>%
+  filter(str_detect(str_to_lower(theme_name), "price"))
+
+price_tables <- statistical_tables(price_theme$theme_id[1])
+
+cpi_tables <- price_tables %>%
+  filter(
+    str_detect(str_to_lower(table_name), "consumer price") |
+      str_detect(str_to_lower(table_name), "cpi")
+  )
+
+selected_table <- cpi_tables %>%
+  mutate(row_id = row_number()) %>%
+  filter(row_id == 7)
+
+selected_table
+
+cpi_url <- selected_table$table_url[1]
+
+response <- GET(
+  cpi_url,
+  add_headers(
+    "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36",
+    "Accept" = "application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/octet-stream,*/*",
+    "Referer" = "https://veriportali.tuik.gov.tr/"
+  )
+)
+
+status_code(response)
+headers(response)[["content-type"]]
+
+if (status_code(response) != 200) {
+  stop("TUIK data access failed. Status code is not 200.")
+}
+
+temp_file <- tempfile(fileext = ".xls")
+writeBin(content(response, "raw"), temp_file)
+
+excel_sheets(temp_file)
+
+cpi_raw <- read_excel(temp_file, sheet = excel_sheets(temp_file)[1])
+head(cpi_raw, 10)
+```
+
+# Use of TUIK Data in R
+
+The raw TUIK table is published in a wide format where rows represent years and columns represent months.
+The analysis keeps the CPI index number block and transforms the table into a long monthly time series format.
+
+```{r data-cleaning}
+cpi_clean <- cpi_raw %>%
+  slice(6:n()) %>%
+  rename(year = 1) %>%
+  select(1:13)
+
+names(cpi_clean) <- c(
+  "year",
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"
+)
+
+cpi_index_rows <- cpi_clean %>%
+  mutate(year_num = suppressWarnings(as.integer(year))) %>%
+  filter(!is.na(year_num)) %>%
+  group_by(year_num) %>%
+  mutate(measure_order = row_number()) %>%
+  ungroup() %>%
+  filter(measure_order == 1)
+
+cpi_long <- cpi_index_rows %>%
+  select(
+    year = year_num,
+    January, February, March, April, May, June,
+    July, August, September, October, November, December
+  ) %>%
+  pivot_longer(
+    cols = January:December,
+    names_to = "month_name",
+    values_to = "cpi_index"
+  ) %>%
+  mutate(
+    month = match(month_name, month.name),
+    date = as.Date(paste(year, month, "01", sep = "-")),
+    cpi_index = parse_number(as.character(cpi_index))
+  ) %>%
+  filter(!is.na(year), !is.na(month), !is.na(cpi_index)) %>%
+  arrange(date)
+
+head(cpi_long, 12)
+tail(cpi_long, 12)
+```
+
+# Data Validation
+
+```{r data-validation}
+time_coverage <- c(
+  first_period = as.character(min(cpi_long$date)),
+  last_period = as.character(max(cpi_long$date))
+)
+
+latest_observation <- cpi_long %>%
+  filter(date == max(date))
+
+forecast_target_period <- max(cpi_long$date) %m+% months(1)
+
+missing_values <- sum(is.na(cpi_long$cpi_index))
+
+duplicate_periods <- cpi_long %>%
+  count(date) %>%
+  filter(n > 1)
+
+number_of_observations <- nrow(cpi_long)
+
+time_coverage
+latest_observation
+forecast_target_period
+missing_values
+duplicate_periods
+number_of_observations
+```
+
+# Exploratory Time Series Analysis
+
+The CPI series shows a strong upward trend over time because it is an index measuring consumer price changes.
+Since the data are monthly seasonal movements may also exist.
+
+```{r actual-series-plot}
+actual_series_plot <- ggplot(cpi_long, aes(x = date, y = cpi_index)) +
+  geom_line() +
+  labs(
+    title = "Actual Consumer Price Index Time Series [2025=100]",
+    x = "Date",
+    y = "CPI Index"
+  ) +
+  theme_minimal()
+
+actual_series_plot
+
+ggsave(
+  filename = "outputs/figures/actual_series_plot.png",
+  plot = actual_series_plot,
+  width = 9,
+  height = 5
+)
+```
+
+# Time Series Object
+
+```{r ts-object}
+cpi_ts <- ts(
+  cpi_long$cpi_index,
+  start = c(min(cpi_long$year), min(cpi_long$month[cpi_long$year == min(cpi_long$year)])),
+  frequency = 12
+)
+
+cpi_ts
+```
+
+# Forecasting Methods
+
+The following sections apply the required forecasting methods to the selected monthly CPI time series.The methods are evaluated using fitted historical forecasts and the final next-period forecast target is May 2026.
+
+```{r forecasting-helper-functions}
+# This function calculates the required forecast accuracy and monitoring measures.
+accuracy_measures <- function(actual, forecast) {
+  error <- actual - forecast
+  bias <- mean(error, na.rm = TRUE)
+  mad <- mean(abs(error), na.rm = TRUE)
+  mse <- mean(error^2, na.rm = TRUE)
+  mape <- mean(abs(error / actual), na.rm = TRUE) * 100
+  rsfe <- sum(error, na.rm = TRUE)
+  tracking_signal <- ifelse(mad == 0, NA, rsfe / mad)
+  
+  data.frame(
+    Bias = bias,
+    MAD = mad,
+    MSE = mse,
+    MAPE = mape,
+    RSFE = rsfe,
+    Tracking_Signal = tracking_signal
+  )
+}
+
+# This object will store the model comparison results.
+accuracy_comparison <- data.frame(
+  Method = character(),
+  Bias = numeric(),
+  MAD = numeric(),
+  MSE = numeric(),
+  MAPE = numeric(),
+  RSFE = numeric(),
+  Tracking_Signal = numeric(),
+  Next_Period_Forecast = numeric()
+)
+
+# This function creates actual vs forecast plots and saves them into outputs/figures.
+plot_actual_vs_forecast <- function(data, forecast_column, plot_title, file_name) {
+  plot_data <- data %>%
+    select(date, cpi_index, all_of(forecast_column)) %>%
+    filter(!is.na(.data[[forecast_column]]))
+  
+  p <- ggplot(plot_data, aes(x = date)) +
+    geom_line(aes(y = cpi_index, linetype = "Actual")) +
+    geom_line(aes(y = .data[[forecast_column]], linetype = "Forecast")) +
+    labs(
+      title = plot_title,
+      x = "Date",
+      y = "CPI Index",
+      linetype = "Series"
+    ) +
+    theme_minimal()
+  
+  print(p)
+  
+  ggsave(
+    filename = file.path("outputs", "figures", file_name),
+    plot = p,
+    width = 9,
+    height = 5
+  )
+}
+```
+
+##  Naive Forecasting
+
+Naive Forecasting uses the most recent actual observation as the forecast for the next period.For a monthly CPI series this means that the forecast for each month is equal to the previous month’s CPI value.This method is simple and useful as a baseline model.
+
+```{r naive-forecasting}
+# Historical fitted naive forecasts
+cpi_long <- cpi_long %>%
+  mutate(naive_forecast = lag(cpi_index, 1))
+
+# Next-period forecast for May 2026
+naive_next_forecast <- tail(cpi_long$cpi_index, 1)
+
+# Accuracy calculation
+naive_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$naive_forecast
+)
+
+naive_result <- cbind(
+  Method = "Naive Forecasting",
+  naive_accuracy,
+  Next_Period_Forecast = naive_next_forecast
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, naive_result)
+
+naive_result
+```
+
+```{r naive-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "naive_forecast",
+  plot_title = "Actual vs Naive Forecast",
+  file_name = "naive_forecast_plot.png"
+)
+```
+
+**Interpretation:**  
+In this data set the naive method provides a simple reference point because it assumes that the next month will repeat the most recent CPI value.This is useful for comparison but it is limited for the CPI series because the index has recently increased rapidly.therefore the naive method is treated as a baseline rather than a strong final forecasting method.
+
+##  Moving Average
+
+Moving Average Forecasting smooths short term fluctuations by averaging the most recent observations.Because the CPI data are monthly a 3 month moving average is used to represent recent short term price movements.
+
+```{r moving-average}
+ma_window <- 3
+
+# Historical fitted moving average forecasts
+cpi_long <- cpi_long %>%
+  mutate(
+    moving_average_forecast = zoo::rollapply(
+      cpi_index,
+      width = ma_window,
+      FUN = mean,
+      align = "right",
+      fill = NA
+    )
+  ) %>%
+  mutate(
+    moving_average_forecast = lag(moving_average_forecast, 1)
+  )
+
+# Next-period forecast for May 2026
+moving_average_next_forecast <- mean(tail(cpi_long$cpi_index, ma_window), na.rm = TRUE)
+
+# Accuracy calculation
+moving_average_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$moving_average_forecast
+)
+
+moving_average_result <- cbind(
+  Method = "Moving Average",
+  moving_average_accuracy,
+  Next_Period_Forecast = moving_average_next_forecast
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, moving_average_result)
+
+moving_average_result
+```
+
+```{r moving-average-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "moving_average_forecast",
+  plot_title = "Actual vs Moving Average Forecast",
+  file_name = "moving_average_plot.png"
+)
+```
+
+**Interpretation:**  
+The 3 month moving average reduces short-term monthly fluctuations and reflect the recent direction of the CPI series.However, because it averages past values it reacts with a delay when the index rises quickly. For this reason it is informative but may underestimate the next CPI value in a strongly increasing period.
+
+##  Weighted Moving Average
+
+Weighted Moving Average gives more importance to recent observations.The selected weights are 0.50, 0.30, and 0.20, where the most recent month receives the highest weight.
+
+```{r weighted-moving-average}
+wma_weights <- c(0.20, 0.30, 0.50)
+
+# Historical fitted weighted moving average forecasts
+weighted_ma_values <- zoo::rollapply(
+  cpi_long$cpi_index,
+  width = 3,
+  FUN = function(x) sum(x * wma_weights),
+  align = "right",
+  fill = NA
+)
+
+cpi_long <- cpi_long %>%
+  mutate(
+    weighted_moving_average_forecast = lag(weighted_ma_values, 1)
+  )
+
+# Next-period forecast for May 2026
+weighted_moving_average_next_forecast <- sum(tail(cpi_long$cpi_index, 3) * wma_weights)
+
+# Accuracy calculation
+weighted_moving_average_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$weighted_moving_average_forecast
+)
+
+weighted_moving_average_result <- cbind(
+  Method = "Weighted Moving Average",
+  weighted_moving_average_accuracy,
+  Next_Period_Forecast = weighted_moving_average_next_forecast
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, weighted_moving_average_result)
+
+weighted_moving_average_result
+```
+
+```{r weighted-moving-average-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "weighted_moving_average_forecast",
+  plot_title = "Actual vs Weighted Moving Average Forecast",
+  file_name = "weighted_moving_average_plot.png"
+)
+```
+
+**Interpretation:**  
+The weighted moving average gives more importance to recent months which is reasonable for CPI because recent price movements are usually more relevant for the next period.Compared with the simple moving average it reacts faster to recent changes.However it still depends only on the last three observations and does not explicitly model the overall trend.
+
+##  Exponential Smoothing
+
+Exponential Smoothing gives more weight to recent observations while still using the historical information in the series.This method is appropriate as a basic smoothing method for monthly CPI data.The smoothing parameter is selected by the model estimation procedure in R.
+
+```{r exponential-smoothing}
+# Simple exponential smoothing model
+exp_smoothing_model <- forecast::ses(cpi_ts, h = 1)
+
+# Historical fitted forecasts
+cpi_long$exponential_smoothing_forecast <- as.numeric(fitted(exp_smoothing_model))
+
+# Next-period forecast for May 2026
+exponential_smoothing_next_forecast <- as.numeric(exp_smoothing_model$mean[1])
+
+# Smoothing parameter
+exp_smoothing_alpha <- exp_smoothing_model$model$par["alpha"]
+exp_smoothing_alpha
+
+# Accuracy calculation
+exponential_smoothing_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$exponential_smoothing_forecast
+)
+
+exponential_smoothing_result <- cbind(
+  Method = "Exponential Smoothing",
+  exponential_smoothing_accuracy,
+  Next_Period_Forecast = exponential_smoothing_next_forecast
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, exponential_smoothing_result)
+
+exponential_smoothing_result
+```
+
+```{r exponential-smoothing-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "exponential_smoothing_forecast",
+  plot_title = "Actual vs Exponential Smoothing Forecast",
+  file_name = "exponential_smoothing_plot.png"
+)
+```
+
+**Interpretation:**  
+Exponential smoothing gives greater importance to recent observations and therefore follows short term changes better than a simple average.In this CPI series however the index has a strong upward trend.Since simple exponential smoothing does not explicitly include a trend component it may not fully capture the increasing pattern of the data.
+
+##  Trend-Adjusted Exponential Smoothing
+
+The CPI series shows a clear upward trend over time.Therefore Trend Adjusted Exponential Smoothing is applicable.This method includes both a level component and a trend component making it more suitable than simple exponential smoothing for a trending CPI series.
+
+```{r trend-adjusted-exponential-smoothing}
+# Holt's trend-adjusted exponential smoothing model
+trend_adjusted_model <- forecast::holt(cpi_ts, h = 1, damped = FALSE)
+
+# Historical fitted forecasts
+cpi_long$trend_adjusted_smoothing_forecast <- as.numeric(fitted(trend_adjusted_model))
+
+# Next-period forecast for May 2026
+trend_adjusted_next_forecast <- as.numeric(trend_adjusted_model$mean[1])
+
+# Smoothing parameters for level and trend
+trend_adjusted_alpha <- trend_adjusted_model$model$par["alpha"]
+trend_adjusted_beta <- trend_adjusted_model$model$par["beta"]
+
+trend_adjusted_alpha
+trend_adjusted_beta
+
+# Accuracy calculation
+trend_adjusted_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$trend_adjusted_smoothing_forecast
+)
+
+trend_adjusted_result <- cbind(
+  Method = "Trend-Adjusted Exponential Smoothing",
+  trend_adjusted_accuracy,
+  Next_Period_Forecast = trend_adjusted_next_forecast
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, trend_adjusted_result)
+
+trend_adjusted_result
+```
+
+```{r trend-adjusted-exponential-smoothing-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "trend_adjusted_smoothing_forecast",
+  plot_title = "Actual vs Trend-Adjusted Exponential Smoothing Forecast",
+  file_name = "trend_adjusted_smoothing_plot.png"
+)
+```
+
+**Interpretation:**  
+Trend adjusted exponential smoothing is especially relevant for this CPI series because the data show a clear upward movement.The method updates both the level and the trend which helps it follow the recent increase more effectively than simple exponential smoothing.This makes it one of the most suitable candidate methods for the selected CPI data.
+
+##  Linear Trend Projection
+
+Linear Trend Projection estimates a straight line relationship between time and the CPI index.The model uses a time trend variable to represent the long term direction of the series.The intercept represents the estimated CPI value when the time index is zero while the slope represents the average monthly change in the CPI index.
+
+```{r linear-trend-projection}
+# Create a time index for trend projection
+cpi_long <- cpi_long %>%
+  mutate(time_index = row_number())
+
+# Estimate linear trend model
+linear_trend_model <- lm(cpi_index ~ time_index, data = cpi_long)
+
+summary(linear_trend_model)
+
+# Historical fitted forecasts
+cpi_long$linear_trend_forecast <- as.numeric(fitted(linear_trend_model))
+
+# Next-period forecast for May 2026
+next_time_index <- max(cpi_long$time_index) + 1
+
+linear_trend_next_forecast <- predict(
+  linear_trend_model,
+  newdata = data.frame(time_index = next_time_index)
+)
+
+linear_trend_equation <- paste0(
+  "CPI = ",
+  round(coef(linear_trend_model)[1], 4),
+  " + ",
+  round(coef(linear_trend_model)[2], 4),
+  " * time_index"
+)
+
+linear_trend_equation
+
+# Accuracy calculation
+linear_trend_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$linear_trend_forecast
+)
+
+linear_trend_result <- cbind(
+  Method = "Linear Trend Projection",
+  linear_trend_accuracy,
+  Next_Period_Forecast = as.numeric(linear_trend_next_forecast)
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, linear_trend_result)
+
+linear_trend_result
+```
+
+```{r linear-trend-projection-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "linear_trend_forecast",
+  plot_title = "Actual vs Linear Trend Projection Forecast",
+  file_name = "trend_projection_plot.png"
+)
+```
+
+**Interpretation:**  
+Linear trend projection summarizes the long term direction of the CPI series with a single straight line trend.Although this is useful for understanding the general increase the CPI series does not rise at a constant rate throughut the whole period.Therefore the linear trend model may be too simple for the recent accelerated movement in the data.
+
+##  Seasonal Indices
+
+Seasonal Indices are applicable because the selected CPI data are monthly. The number of seasons is 12.This method estimates the typical seasonal effect of each month and uses these seasonal patterns to adjust the next-period forecast.
+
+```{r seasonal-indices}
+# Number of seasons for monthly data
+number_of_seasons <- 12
+
+# Create decomposition object to estimate seasonal indices
+seasonal_decomposition <- decompose(cpi_ts, type = "additive")
+
+# Extract seasonal component and calculate average seasonal index for each month
+seasonal_index_table <- data.frame(
+  month = month.name,
+  seasonal_index = as.numeric(tapply(seasonal_decomposition$seasonal, cycle(cpi_ts), mean, na.rm = TRUE))
+)
+
+seasonal_index_table
+
+# Use deseasonalized linear trend forecast and add May seasonal index
+cpi_long <- cpi_long %>%
+  mutate(
+    seasonal_component = as.numeric(seasonal_decomposition$seasonal),
+    deseasonalized_cpi = cpi_index - seasonal_component
+  )
+
+seasonal_trend_model <- lm(deseasonalized_cpi ~ time_index, data = cpi_long)
+
+cpi_long$seasonal_indices_forecast <- as.numeric(
+  fitted(seasonal_trend_model) + cpi_long$seasonal_component
+)
+
+# May is the forecast target month after April 2026
+target_month_number <- month(forecast_target_period)
+target_month_name <- month.name[target_month_number]
+
+target_seasonal_index <- seasonal_index_table %>%
+  filter(month == target_month_name) %>%
+  pull(seasonal_index)
+
+seasonal_indices_next_forecast <- as.numeric(
+  predict(seasonal_trend_model, newdata = data.frame(time_index = next_time_index)) +
+    target_seasonal_index
+)
+
+# Accuracy calculation
+seasonal_indices_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$seasonal_indices_forecast
+)
+
+seasonal_indices_result <- cbind(
+  Method = "Seasonal Indices",
+  seasonal_indices_accuracy,
+  Next_Period_Forecast = seasonal_indices_next_forecast
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, seasonal_indices_result)
+
+seasonal_indices_result
+```
+
+```{r seasonal-indices-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "seasonal_indices_forecast",
+  plot_title = "Actual vs Seasonal Indices Forecast",
+  file_name = "seasonal_indices_plot.png"
+)
+```
+
+**Interpretation:**  
+The seasonal indices method is relevant because the CPI data are monthly and each year contains the same 12 calendar months.This method helps observe whether some months systematically differ from others.However in this CPI series the dominant pattern is the strong upward trend rather than only recurring seasonal movement.Therefore seasonal indices are useful for understanding monthly effects but they may not be sufficient alone for the final forecast.
+
+##  Additive Decomposition
+
+Additive Decomposition separates the CPI time series into trend, seasonal, and random components.It is suitable when the seasonal variation is relatively stable in absolute size.Since the CPI series is monthly decomposition can be applied with 12 seasonal periods.
+
+```{r additive-decomposition}
+# Additive decomposition
+additive_decomposition <- decompose(cpi_ts, type = "additive")
+
+# Components
+additive_trend <- additive_decomposition$trend
+additive_seasonal <- additive_decomposition$seasonal
+additive_random <- additive_decomposition$random
+
+plot(additive_decomposition)
+
+# Build fitted values from trend + seasonal components
+cpi_long$additive_decomposition_forecast <- as.numeric(additive_trend + additive_seasonal)
+
+# For missing fitted values at the beginning and end of decomposition,
+# use the seasonal indices forecast so that accuracy can still be calculated fairly.
+cpi_long$additive_decomposition_forecast <- ifelse(
+  is.na(cpi_long$additive_decomposition_forecast),
+  cpi_long$seasonal_indices_forecast,
+  cpi_long$additive_decomposition_forecast
+)
+
+# Forecast next period using deseasonalized trend model + target seasonal component
+additive_decomposition_next_forecast <- seasonal_indices_next_forecast
+
+# Accuracy calculation
+additive_decomposition_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$additive_decomposition_forecast
+)
+
+additive_decomposition_result <- cbind(
+  Method = "Additive Decomposition",
+  additive_decomposition_accuracy,
+  Next_Period_Forecast = additive_decomposition_next_forecast
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, additive_decomposition_result)
+
+additive_decomposition_result
+```
+
+```{r additive-decomposition-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "additive_decomposition_forecast",
+  plot_title = "Actual vs Additive Decomposition Forecast",
+  file_name = "additive_decomposition_plot.png"
+)
+```
+
+**Interpretation:**  
+Additive decomposition is useful because it separates the CPI series into trend, seasonal, and irregular components.In this data set the trend component is especially important because CPI increases strongly over time.The seasonal component provides additional information about monthly patterns while the random component shows the part that cannot be explained by trend and seasonality.
+
+##  Multiplicative Decomposition
+
+Multiplicative Decomposition is also applicable because all CPI index values are positive.This method is useful when seasonal variation changes proportionally with the level of the series.Since the CPI series increases strongly over time the multiplicative approach may be reasonable.
+
+```{r multiplicative-decomposition}
+# Multiplicative decomposition
+multiplicative_decomposition <- decompose(cpi_ts, type = "multiplicative")
+
+# Components
+multiplicative_trend <- multiplicative_decomposition$trend
+multiplicative_seasonal <- multiplicative_decomposition$seasonal
+multiplicative_random <- multiplicative_decomposition$random
+
+plot(multiplicative_decomposition)
+
+# Build fitted values from trend * seasonal components
+cpi_long$multiplicative_decomposition_forecast <- as.numeric(
+  multiplicative_trend * multiplicative_seasonal
+)
+
+# For missing fitted values at the beginning and end of decomposition,
+# use a multiplicative seasonal-trend approximation.
+multiplicative_index_table <- data.frame(
+  month = month.name,
+  seasonal_factor = as.numeric(tapply(multiplicative_decomposition$seasonal, cycle(cpi_ts), mean, na.rm = TRUE))
+)
+
+cpi_long <- cpi_long %>%
+  mutate(
+    multiplicative_seasonal_factor = as.numeric(multiplicative_decomposition$seasonal),
+    multiplicative_deseasonalized_cpi = cpi_index / multiplicative_seasonal_factor
+  )
+
+multiplicative_trend_model <- lm(multiplicative_deseasonalized_cpi ~ time_index, data = cpi_long)
+
+multiplicative_fitted_full <- as.numeric(
+  fitted(multiplicative_trend_model) * cpi_long$multiplicative_seasonal_factor
+)
+
+cpi_long$multiplicative_decomposition_forecast <- ifelse(
+  is.na(cpi_long$multiplicative_decomposition_forecast),
+  multiplicative_fitted_full,
+  cpi_long$multiplicative_decomposition_forecast
+)
+
+target_multiplicative_factor <- multiplicative_index_table %>%
+  filter(month == target_month_name) %>%
+  pull(seasonal_factor)
+
+multiplicative_decomposition_next_forecast <- as.numeric(
+  predict(multiplicative_trend_model, newdata = data.frame(time_index = next_time_index)) *
+    target_multiplicative_factor
+)
+
+# Accuracy calculation
+multiplicative_decomposition_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$multiplicative_decomposition_forecast
+)
+
+multiplicative_decomposition_result <- cbind(
+  Method = "Multiplicative Decomposition",
+  multiplicative_decomposition_accuracy,
+  Next_Period_Forecast = multiplicative_decomposition_next_forecast
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, multiplicative_decomposition_result)
+
+multiplicative_decomposition_result
+```
+
+```{r multiplicative-decomposition-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "multiplicative_decomposition_forecast",
+  plot_title = "Actual vs Multiplicative Decomposition Forecast",
+  file_name = "multiplicative_decomposition_plot.png"
+)
+```
+
+**Interpretation:**  
+Multiplicative decomposition is applicable because all CPI index values are positive.This approach is reasonable when seasonal effects may change proportionally with the level of the series.Since the CPI index becomes much higher in later periods the multiplicative structure is meaningful to test.However the recent sharp increase in CPI may still be difficult to represent with a simple decomposition approach.
+
+##  Regression with Trend and Seasonal Dummy Variables
+
+Regression with Trend and Seasonal Dummy Variables is applicable because the selected CPI data are monthly.The model includes a time trend variable to capture the long term upward movement and monthly dummy variables to capture seasonal effects.January is used as the reference month.
+
+```{r regression-trend-seasonal-dummies}
+# Create month factor for seasonal dummy variables
+cpi_long <- cpi_long %>%
+  mutate(
+    month_factor = factor(month_name, levels = month.name)
+  )
+
+# Estimate regression model with trend and monthly seasonal dummies
+regression_seasonal_model <- lm(
+  cpi_index ~ time_index + month_factor,
+  data = cpi_long
+)
+
+summary(regression_seasonal_model)
+
+# Coefficients table
+regression_coefficients <- data.frame(
+  coefficient_name = names(coef(regression_seasonal_model)),
+  coefficient_value = as.numeric(coef(regression_seasonal_model))
+)
+
+regression_coefficients
+
+# Historical fitted forecasts
+cpi_long$regression_seasonal_dummy_forecast <- as.numeric(
+  fitted(regression_seasonal_model)
+)
+
+# Next-period forecast for May 2026
+next_month_factor <- factor(
+  target_month_name,
+  levels = month.name
+)
+
+regression_next_forecast <- predict(
+  regression_seasonal_model,
+  newdata = data.frame(
+    time_index = next_time_index,
+    month_factor = next_month_factor
+  )
+)
+
+# Accuracy calculation
+regression_seasonal_accuracy <- accuracy_measures(
+  actual = cpi_long$cpi_index,
+  forecast = cpi_long$regression_seasonal_dummy_forecast
+)
+
+regression_seasonal_result <- cbind(
+  Method = "Regression with Trend and Seasonal Dummies",
+  regression_seasonal_accuracy,
+  Next_Period_Forecast = as.numeric(regression_next_forecast)
+)
+
+accuracy_comparison <- bind_rows(accuracy_comparison, regression_seasonal_result)
+
+regression_seasonal_result
+```
+
+```{r regression-trend-seasonal-dummies-plot}
+plot_actual_vs_forecast(
+  data = cpi_long,
+  forecast_column = "regression_seasonal_dummy_forecast",
+  plot_title = "Actual vs Regression with Trend and Seasonal Dummy Variables",
+  file_name = "regression_seasonal_dummy_plot.png"
+)
+```
+
+**Interpretation:**  
+The regression model combines a time trend with monthly dummy variables. This makes it possible to evaluate both the general upward movement and month specific differences.However because the CPI series has not increased at a constant linear rate the regression model may underestimate recent values.For this reason it is useful for interpretation but may not be the most accurate forecasting method for this data set.
+
+# Forecast Accuracy Comparison
+
+The candidate forecasting methods are compared using Bias, MAD, MSE, MAPE, RSFE, and Tracking Signal.A lower MAD, MSE, and MAPE generally indicates better forecast accuracy.However the superior method should not be selected only by the lowest error value; the method should also match the structure of the time series.
+
+```{r forecast-accuracy-comparison}
+# Arrange comparison table by MAPE
+accuracy_comparison <- accuracy_comparison %>%
+  mutate(
+    Bias = as.numeric(Bias),
+    MAD = as.numeric(MAD),
+    MSE = as.numeric(MSE),
+    MAPE = as.numeric(MAPE),
+    RSFE = as.numeric(RSFE),
+    Tracking_Signal = as.numeric(Tracking_Signal),
+    Next_Period_Forecast = as.numeric(Next_Period_Forecast)
+  ) %>%
+  arrange(MAPE)
+
+accuracy_comparison_rounded <- accuracy_comparison %>%
+  mutate(
+    Bias = round(Bias, 4),
+    MAD = round(MAD, 4),
+    MSE = round(MSE, 4),
+    MAPE = round(MAPE, 4),
+    RSFE = round(RSFE, 4),
+    Tracking_Signal = round(Tracking_Signal, 4),
+    Next_Period_Forecast = round(Next_Period_Forecast, 4)
+  )
+
+accuracy_comparison_rounded
+
+# Save accuracy comparison table
+write.csv(
+  accuracy_comparison_rounded,
+  "outputs/tables/accuracy_comparison.csv",
+  row.names = FALSE
+)
+```
+
+
+
+
+# Selection of the Superior Method
+
+The superior method is selected by considering both forecast accuracy and suitability to the structure of the CPI time series.The comparison starts with the method that has the lowest MAPE, but the final decision also considers the trend structure of the data and the behavior of forecast errors.
+
+```{r superior-method-selection}
+# Select the method with the lowest MAPE as the quantitative starting point
+best_method_row <- accuracy_comparison %>%
+  arrange(MAPE) %>%
+  slice(1)
+
+best_method_row
+
+selected_superior_method <- best_method_row$Method[1]
+selected_forecast_value <- best_method_row$Next_Period_Forecast[1]
+
+selected_superior_method
+selected_forecast_value
+
+```
+**Justification:**
+Trend-Adjusted Exponential Smoothing was selected as the superior method because it produced the lowest MAPE, MAD, and MSE among the candidate methods. This result shows that it fitted the historical CPI series more accurately than the other alternatives. The choice is also appropriate from a time series perspective because the selected CPI data have a strong upward trend. A method that includes both level and trend components is therefore more suitable than methods that only use past averages or a simple one-period lag.
+
+The Tracking Signal of the selected method is high, which suggests that the forecast errors are not perfectly balanced over the fitted period. This issue is reported as a limitation rather than ignored. However, compared with the other candidate methods, Trend-Adjusted Exponential Smoothing still provides the best combination of numerical accuracy and structural suitability for this CPI series.
+
+# Final Next-Period Forecast
+
+The latest available observation in the selected TUIK table is April 2026. Since the data frequency is monthly, the next immediate forecast target period is May 2026.
+
+```{r final-forecast}
+final_forecast <- data.frame(
+  selected_superior_method = selected_superior_method,
+  data_access_date = as.character(Sys.Date()),
+  latest_available_observation = as.character(max(cpi_long$date)),
+  latest_available_value = as.numeric(latest_observation$cpi_index[1]),
+  forecast_target_period = as.character(forecast_target_period),
+  forecasted_value = round(as.numeric(selected_forecast_value), 4),
+  selected_method_mape = round(as.numeric(best_method_row$MAPE[1]), 4),
+  selected_method_mad = round(as.numeric(best_method_row$MAD[1]), 4),
+  selected_method_mse = round(as.numeric(best_method_row$MSE[1]), 4),
+  selected_method_tracking_signal = round(as.numeric(best_method_row$Tracking_Signal[1]), 4)
+)
+
+final_forecast
+
+write.csv(
+  final_forecast,
+  "outputs/tables/final_forecast.csv",
+  row.names = FALSE
+)
+```
+
+# Superior Method Final Plot
+
+This plot shows the actual CPI series together with the fitted values from the selected superior method and the final forecast for May 2026.
+
+```{r superior-method-plot}
+# Determine forecast column of selected method
+selected_forecast_column <- case_when(
+  selected_superior_method == "Naive Forecasting" ~ "naive_forecast",
+  selected_superior_method == "Moving Average" ~ "moving_average_forecast",
+  selected_superior_method == "Weighted Moving Average" ~ "weighted_moving_average_forecast",
+  selected_superior_method == "Exponential Smoothing" ~ "exponential_smoothing_forecast",
+  selected_superior_method == "Trend-Adjusted Exponential Smoothing" ~ "trend_adjusted_smoothing_forecast",
+  selected_superior_method == "Linear Trend Projection" ~ "linear_trend_forecast",
+  selected_superior_method == "Seasonal Indices" ~ "seasonal_indices_forecast",
+  selected_superior_method == "Additive Decomposition" ~ "additive_decomposition_forecast",
+  selected_superior_method == "Multiplicative Decomposition" ~ "multiplicative_decomposition_forecast",
+  selected_superior_method == "Regression with Trend and Seasonal Dummies" ~ "regression_seasonal_dummy_forecast",
+  TRUE ~ NA_character_
+)
+
+superior_plot_data <- cpi_long %>%
+  select(date, cpi_index, all_of(selected_forecast_column)) %>%
+  rename(selected_method_forecast = all_of(selected_forecast_column))
+
+next_forecast_point <- data.frame(
+  date = forecast_target_period,
+  selected_method_forecast = as.numeric(selected_forecast_value)
+)
+
+superior_method_plot <- ggplot(superior_plot_data, aes(x = date)) +
+  geom_line(aes(y = cpi_index, linetype = "Actual")) +
+  geom_line(aes(y = selected_method_forecast, linetype = "Selected Method Fitted Values")) +
+  geom_point(
+    data = next_forecast_point,
+    aes(x = date, y = selected_method_forecast),
+    size = 3
+  ) +
+  labs(
+    title = paste("Superior Method Forecast:", selected_superior_method),
+    subtitle = paste("Final forecast target period:", as.character(forecast_target_period)),
+    x = "Date",
+    y = "CPI Index",
+    linetype = "Series"
+  ) +
+  theme_minimal()
+
+superior_method_plot
+
+ggsave(
+  filename = "outputs/figures/superior_method_plot.png",
+  plot = superior_method_plot,
+  width = 9,
+  height = 5
+)
+```
+
+# Output Tables
+
+The project generates the required output tables under the `outputs/tables/` folder.
+
+```{r output-tables}
+data_summary <- data.frame(
+  tuik_dataset_name = "Consumer Price Index",
+  theme_category = "Price Statistics",
+  table_name = "Index numbers and rate of changes in the consumer price index",
+  selected_variable = "Consumer Price Index, Index Numbers [2025=100]",
+  data_frequency = "Monthly",
+  time_coverage_start = as.character(min(cpi_long$date)),
+  time_coverage_end = as.character(max(cpi_long$date)),
+  latest_available_observation = as.character(max(cpi_long$date)),
+  latest_available_value = as.numeric(latest_observation$cpi_index[1]),
+  forecast_target_period = as.character(forecast_target_period),
+  number_of_observations = number_of_observations,
+  missing_values = missing_values,
+  duplicate_periods = nrow(duplicate_periods),
+  data_access_date = as.character(Sys.Date())
+)
+
+write.csv(
+  data_summary,
+  "outputs/tables/data_summary.csv",
+  row.names = FALSE
+)
+
+data_summary
+```
+
+# Interpretation of Results
+
+The selected TUIK variable is the Consumer Price Index, Index Numbers [2025=100].This variable represents the movement of consumer prices over time. Since the series is monthly and covers the period from January 2005 to April 2026 it provides enough historical observations for applying and comparing several forecasting methods.
+
+The final selected method is Trend-Adjusted Exponential Smoothing. According to this method the forecasted CPI value for May 2026 is approximately 129.85.This means that the CPI index is expected to increase from 126.55 in April 2026 to around 129.85 in May 2026.
+
+This result should be interpreted as a short term statistical forecast. The model uses the past CPI pattern and the recent upward trend but it does not directly explain the economic reasons behind inflation. Therefore the forecast is useful for estimating the next monthly value but it should not be interpreted as a full macroeconomic inflation analysis.
+
+# Limitations
+
+This project has several limitations.First, the analysis is based on a univariate time series.This means that the models use only past CPI values and do not include explanatory variables such as exchange rates, energy prices, interest rates, wages, or policy decisions.
+
+Second, CPI can be affected by sudden economic shocks and structural changes.These changes may cause the future pattern of the series to differ from the historical pattern.Basic forecasting methods may not fully capture such changes.
+
+Third, the selected superior method has a high Tracking Signal.This indicates that the fitted forecast errors are not perfectly balanced and that some systematic bias may exist.This issue is important and should be considered when interpreting the final forecast.
+
+Finally, some methods such as Linear Trend Projection and Regression with Seasonal Dummy Variables may be too simple for this CPI series because the increase in CPI is not completely linear over the full period.
+
+# Reproducibility Notes
+
+The project is reproducible because the data are accessed directly from the TUIK Data Portal through R code. The selected table is identified using `tuikr::statistical_tables()`, and the official table URL is accessed in R using `httr::GET()`. No manually downloaded, manually edited, copy-pasted, or externally prepared data set is used.
+
+To reproduce the analysis, open `forecasting_project.Rmd` in RStudio and knit the file to HTML. The notebook will access the TUIK data, clean the series, apply the forecasting methods, generate plots, create output tables, select the superior method, and save the final forecast.

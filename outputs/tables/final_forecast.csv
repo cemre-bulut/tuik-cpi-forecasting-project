@@ -1,0 +1,2 @@
+"selected_superior_method","data_access_date","latest_available_observation","latest_available_value","forecast_target_period","forecasted_value","selected_method_mape","selected_method_mad","selected_method_mse","selected_method_tracking_signal"
+"Trend-Adjusted Exponential Smoothing","2026-05-24","2026-04-01",126.55,"2026-05-01",129.8511,1.0086,0.2131,0.277,71.2541
