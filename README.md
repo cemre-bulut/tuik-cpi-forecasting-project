@@ -4,7 +4,7 @@
 
 This project develops an R-based time series forecasting analysis using a data set obtained from the TUIK Data Portal. The main objective is to forecast the next monthly value of the Consumer Price Index using the most recently available TUIK data.
 
-The selected variable is the Consumer Price Index, Index Numbers [2025=100]. The analysis applies alternative quantitative forecasting methods, compares their forecast accuracy, selects the superior method, and produces a forecast for the next available period.
+The selected variable is the Consumer Price Index, Index Numbers [2025=100]. The analysis applies alternative quantitative forecasting methods, compares their forecast accuracy, selects the superior method and produces a forecast for the next available period.
 
 ## 2. Data Source and TUIK Connection
 
@@ -40,7 +40,7 @@ The latest available observation in the selected TUIK table is April 2026. There
 
 The TUIK data were imported directly in R. The selected table was first found using the `tuikr` package. Because the selected CPI table is an `istab` table, the official table URL was accessed through R using `httr::GET()`.
 
-The raw TUIK table was published in a wide format where rows represented years and columns represented months. The table also included metadata rows. Therefore, the notebook transformed the raw table into a long monthly time series format.
+The raw TUIK table was published in a wide format where rows represented years and columns represented months.The table also included metadata rows.Therefore, the notebook transformed the raw table into a long monthly time series format.
 
 The following R-based adjustments were made:
 
@@ -53,7 +53,7 @@ The following R-based adjustments were made:
 - duplicate periods were checked,
 - the data were converted into a time series object for forecasting.
 
-No manually prepared, manually edited, or newly created data set was used.
+No manually prepared, manually edited or newly created data set was used.
 
 ## 5. Exploratory Time Series Analysis
 
@@ -70,7 +70,7 @@ The data validation results were:
 - Latest available observation: April 2026
 - Forecast target period: May 2026
 
-There are no missing or duplicate monthly periods in the final forecasting data set. However, the series has a strong upward movement, especially in recent years, which may affect the performance of simple forecasting methods.
+There are no missing or duplicate monthly periods in the final forecasting data set.However, the series has a strong upward movement especially in recent years which may affect the performance of simple forecasting methods.
 
 ## 6. Forecasting Methods Applied
 
@@ -100,7 +100,7 @@ The candidate methods were compared using the following measures:
 - RSFE
 - Tracking Signal
 
-The best-performing method according to MAPE, MAD, and MSE was Trend-Adjusted Exponential Smoothing.
+The best performing method according to MAPE, MAD, and MSE was Trend-Adjusted Exponential Smoothing.
 
 Main comparison results:
 
@@ -122,9 +122,9 @@ The selected superior method is Trend-Adjusted Exponential Smoothing.
 
 This method was selected because it had the lowest MAPE, MAD, and MSE among the candidate methods. Its MAPE was 1.0086, which indicates relatively strong forecast accuracy compared with the other methods.
 
-The selection is also suitable for the structure of the CPI series. The CPI data show a strong upward trend, and Trend-Adjusted Exponential Smoothing explicitly includes both level and trend components. This makes it more appropriate than Naive Forecasting, Moving Average, Weighted Moving Average, and Simple Exponential Smoothing.
+The selection is also suitable for the structure of the CPI series. The CPI data show a strong upward trend, and Trend-Adjusted Exponential Smoothing explicitly includes both level and trend components.This makes it more appropriate than Naive Forecasting, Moving Average, Weighted Moving Average, and Simple Exponential Smoothing.
 
-Although the Tracking Signal of the selected method is high, this issue is reported as a limitation. The high Tracking Signal suggests that historical forecast errors are not perfectly balanced. However, considering both numerical accuracy and the strong trend structure of the series, Trend-Adjusted Exponential Smoothing is still the most reasonable superior method for this CPI time series.
+Although the Tracking Signal of the selected method is high, this issue is reported as a limitation.The high Tracking Signal suggests that historical forecast errors are not perfectly balanced.However, considering both numerical accuracy and the strong trend structure of the series, Trend-Adjusted Exponential Smoothing is still the most reasonable superior method for this CPI time series.
 
 ## 9. Final Next-Period Forecast
 
@@ -147,15 +147,15 @@ The selected method forecasts the Consumer Price Index for May 2026 as approxima
 
 This means that, based on the historical monthly CPI pattern and the recent upward trend in the index, the CPI value is expected to increase from 126.55 in April 2026 to about 129.85 in May 2026.
 
-The result should be interpreted as a short-term statistical forecast. It does not claim to explain all causes of inflation. Instead, it estimates the next CPI value using past CPI movements.
+The result should be interpreted as a short-term statistical forecast.It does not claim to explain all causes of inflation.Instead, it estimates the next CPI value using past CPI movements.
 
 ## 11. Limitations
 
 This project has several limitations.
 
-First, the analysis uses a univariate time series approach. The models use only historical CPI values and do not include external explanatory variables such as exchange rates, interest rates, wages, energy prices, import prices, or policy changes.
+First, the analysis uses a univariate time series approach.The models use only historical CPI values and do not include external explanatory variables such as exchange rates, interest rates, wages, energy prices, import prices, or policy changes.
 
-Second, CPI movements may be affected by economic shocks, structural breaks, and sudden changes in market conditions. These effects may not be fully captured by basic forecasting methods.
+Second, CPI movements may be affected by economic shocks, structural breaks, and sudden changes in market conditions.These effects may not be fully captured by basic forecasting methods.
 
 Third, the selected method has a high Tracking Signal. This suggests that forecast errors may contain systematic bias over the fitted historical period. This issue should be considered when interpreting the final forecast.
 
@@ -213,4 +213,4 @@ tuik-cpi-forecasting-project/
 
 - Student name: Cemre Bulut
 - Student number: 138721026
-- Course name: R-Based Forecasting Project Using TUIK Data
+- Course name: Quantitative Analysis for Decision Making
